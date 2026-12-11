@@ -89,7 +89,7 @@ Only the **dose** and the **water** are required. The water can be given as `tot
 | `xbloom_list_recipes` | Lists your recipes with ids and share links |
 | `xbloom_get_recipe` | Returns one recipe in full, in the shape create and edit take |
 | `xbloom_edit_recipe` | Changes only the fields you pass. A new `pours` list replaces the old one; unmodelled fields are kept |
-| `xbloom_delete_recipe` | Shows the recipe. Deletes it only with `confirm: true` |
+| `xbloom_delete_recipe` | First call shows the recipe and returns a one-time `confirm_code`. Deletes it only when called again with `confirm: true` and that code, within 10 minutes |
 | `xbloom_fetch_shared_recipe` | Reads a `share-h5.xbloom.com` link, without login |
 | `xbloom_auth_status` | Says whether a session is saved, without the token |
 
@@ -128,8 +128,9 @@ The limits come from two sources that do not fully agree: [xbloom-py](https://gi
 ## Security
 
 - **Network:** requests go only to `https://client-api.xbloom.com`. Redirects are refused and each request times out after 20 s. Share links are accepted only from `share-h5.xbloom.com`, and only their id is sent.
-- **Credentials:** the password is read from the terminal without echo and sent only to the login endpoint. Only the session token is saved, in a 600 file inside a 700 directory. No tool output or log contains the token.
-- **Destructive actions:** delete needs an explicit `confirm: true` after the agent has shown you which recipe it is. Edits keep the stored values they don't change.
+- **Credentials:** the password is read from the terminal without echo and sent only to the login endpoint. Only the session token is saved, in a 600 file inside a 700 directory. The file is written under a random temporary name that must not already exist, and the server refuses directories that other users can write to. No tool output or log contains the token.
+- **Destructive actions:** delete takes two calls. The first shows the recipe and issues a one-time code; the second needs `confirm: true` and that code, so no single call can delete a recipe. Claude Code also asks before each tool call unless you allow it. Edits keep the stored values they don't change.
+- **Untrusted text:** recipe names from share links are written by other people. The server strips control characters, limits names to 60 characters, and tells the agent to treat them as data.
 - **Protocol:** stdout carries only JSON-RPC; messages go to stderr.
 
 Report security issues privately through [GitHub security advisories](https://github.com/penguinwokrs/xbloom-mcp/security/advisories/new).

@@ -22,6 +22,8 @@ test("speaks MCP over stdio without credentials", async () => {
     { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "xbloom_validate_recipe", arguments: { name: "v" } } },
     { jsonrpc: "2.0", id: 5, method: "prompts/get", params: { name: "new_recipe", arguments: { source: "SCAJ winner" } } },
     { jsonrpc: "2.0", id: 6, method: "nope" },
+    null,
+    { jsonrpc: "2.0", id: 7, method: "tools/list", params: null },
   ];
   // Send one message split across writes to check line buffering.
   const text = msgs.map((m) => JSON.stringify(m)).join("\n") + "\n";
@@ -30,7 +32,9 @@ test("speaks MCP over stdio without credentials", async () => {
   await new Promise((resolve) => child.on("close", resolve));
 
   const res = Object.fromEntries(out.trim().split("\n").map((l) => JSON.parse(l)).map((m) => [m.id, m]));
-  assert.equal(Object.keys(res).length, 6, "no reply to the notification");
+  assert.equal(Object.keys(res).length, 8, "no reply to the notification");
+  assert.equal(res[null].error.code, -32600, "a null message gets an error, not a crash");
+  assert.ok(res[7].result.tools.length > 0, "params: null is tolerated");
   assert.equal(res[1].result.protocolVersion, "2025-06-18");
   assert.match(res[1].result.instructions, /xbloom_validate_recipe/);
   assert.ok(res[2].result.tools.some((t) => t.name === "xbloom_create_recipe"));

@@ -161,9 +161,9 @@ test("zero and negative volumes are errors", () => {
 });
 
 test("recipes without grinding (rinse) round-trip", () => {
-  // Shape of a rinse recipe as the cloud returned it on a real account.
+  // Shape of a no-grind rinse recipe as the cloud returns it.
   const raw = {
-    tableId: 2569449, theName: "リンス", cupType: 3, dose: 5, grandWater: 10.5, isSetGrinderSize: 2, rpm: 120,
+    tableId: 1001, theName: "Rinse", cupType: 3, dose: 5, grandWater: 10.5, isSetGrinderSize: 2, rpm: 120,
     isEnableBypassWater: 2, theColor: "#ADBDDB",
     pourList: [{ flowRate: 3, isEnableVibrationAfter: 2, isEnableVibrationBefore: 2, pattern: 3, pausing: 5, temperature: 95, theName: "Bloom", volume: 52 }],
   };
@@ -177,5 +177,17 @@ test("recipes without grinding (rinse) round-trip", () => {
   assert.equal(body.isSetGrinderSize, 2);
   assert.equal("grinderSize" in body, false);
   assert.equal(body.rpm, 120);
-  assert.match(prepareRecipe({ ...r, use_grinder: false }).recipe.name, /リンス/);
+  assert.match(prepareRecipe({ ...r, use_grinder: false }).recipe.name, /Rinse/);
+});
+
+test("prototype names are not valid patterns or cups, names are bounded", () => {
+  const base = { name: "p", dose_g: 15, grind_size: 50, temperature_c: 93 };
+  for (const bad of ["__proto__", "constructor", "toString"]) {
+    assert.ok(prepareRecipe({ ...base, pours: [{ volume_ml: 225, pattern: bad }] }).errors.some((e) => e.includes("pattern")), bad);
+    assert.ok(prepareRecipe({ ...base, cup_type: bad, pours: [{ volume_ml: 225 }] }).errors.some((e) => e.startsWith("cup_type")), bad);
+  }
+  assert.equal(prepareRecipe({ ...base, name: "a\u0000b\nc", pours: [{ volume_ml: 225 }] }).recipe.name, "a b c");
+  assert.ok(prepareRecipe({ ...base, name: "x".repeat(61), pours: [{ volume_ml: 225 }] }).errors.some((e) => e.startsWith("name")));
+  const ten = Array.from({ length: 10 }, () => ({ volume_ml: 22.5 }));
+  assert.ok(prepareRecipe({ ...base, pours: ten }).errors.some((e) => e.startsWith("pours:")));
 });

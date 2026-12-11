@@ -134,15 +134,42 @@ test("edit keeps fields it does not model", async () => {
   assert.equal(JSON.parse(up.pourDataJSONStr)[0].pausing, 30);
 });
 
-test("delete needs confirm: true", async () => {
+test("delete needs a preview, confirm: true and its code", async () => {
   const { client, encrypted } = fakeClient({ onEncrypted: () => ({ result: "success", list: [stored] }) });
+  const isDelete = (e) => e.endpoint === "tuRecipeDelete.tuhtml";
+  await assert.rejects(callTool(client, "xbloom_delete_recipe", { recipe_id: 9, confirm: true }), /confirm_code/);
   const preview = await callTool(client, "xbloom_delete_recipe", { recipe_id: 9 });
   assert.equal(preview.deleted, false);
   assert.equal(preview.name, "Mine");
-  assert.ok(!encrypted.some((e) => e.endpoint === "tuRecipeDelete.tuhtml"));
-  const done = await callTool(client, "xbloom_delete_recipe", { recipe_id: 9, confirm: true });
+  assert.match(preview.confirm_code, /^[0-9a-f]{6}$/);
+  await assert.rejects(callTool(client, "xbloom_delete_recipe", { recipe_id: 9, confirm: true, confirm_code: "000000" }), /confirm_code/);
+  assert.ok(!encrypted.some(isDelete));
+  const done = await callTool(client, "xbloom_delete_recipe", { recipe_id: 9, confirm: true, confirm_code: preview.confirm_code });
   assert.equal(done.deleted, true);
-  assert.equal(encrypted.find((e) => e.endpoint === "tuRecipeDelete.tuhtml").payload.tableId, 9);
+  assert.equal(encrypted.find(isDelete).payload.tableId, 9);
+  await assert.rejects(
+    callTool(client, "xbloom_delete_recipe", { recipe_id: 9, confirm: true, confirm_code: preview.confirm_code }),
+    /confirm_code/,
+    "a code works once",
+  );
+});
+
+test("the token file is written safely", async () => {
+  const { mkdtempSync, symlinkSync, writeFileSync, chmodSync, readFileSync, readdirSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "xbloom-tok-"));
+  // A relative path resolves against the working directory, not a stray "tok.jso" folder.
+  assert.equal(new TokenStore("tok.json").path, join(process.cwd(), "tok.json"));
+  // Refuses a directory other users can write to.
+  chmodSync(dir, 0o777);
+  assert.throws(() => new TokenStore(join(dir, "t.json")).save({ member_id: 1, token: "t" }), /writable by other users/);
+  chmodSync(dir, 0o700);
+  // A planted symlink at the final path is replaced, not followed.
+  const victim = join(dir, "victim");
+  writeFileSync(victim, "keep");
+  symlinkSync(victim, join(dir, "t.json"));
+  new TokenStore(join(dir, "t.json")).save({ member_id: 1, token: "t" });
+  assert.equal(readFileSync(victim, "utf8"), "keep");
+  assert.ok(!readdirSync(dir).some((f) => f.endsWith(".tmp")));
 });
 
 test("shared recipes are read without login", async () => {

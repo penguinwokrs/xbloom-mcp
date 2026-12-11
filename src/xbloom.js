@@ -1,10 +1,10 @@
 // Client for the xBloom cloud API (client-api.xbloom.com).
 // Protocol details follow denull0/xbloom-agent and Alshekhi/xbloom-py.
 
-import { publicEncrypt, constants } from "node:crypto";
-import { mkdirSync, chmodSync, readFileSync, writeFileSync, renameSync, rmSync } from "node:fs";
+import { publicEncrypt, constants, randomBytes } from "node:crypto";
+import { mkdirSync, chmodSync, readFileSync, writeFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, dirname, resolve } from "node:path";
 
 export const API_HOST = "client-api.xbloom.com";
 const API_BASE = `https://${API_HOST}`;
@@ -68,7 +68,7 @@ export function defaultTokenPath(env = process.env) {
 
 export class TokenStore {
   constructor(path) {
-    this.path = path;
+    this.path = resolve(path);
   }
 
   load() {
@@ -82,14 +82,25 @@ export class TokenStore {
   }
 
   save(data) {
-    const dir = this.path.slice(0, this.path.lastIndexOf("/"));
+    const dir = dirname(this.path);
     const created = mkdirSync(dir, { recursive: true, mode: 0o700 });
     // Tighten the directory only if it is ours, not e.g. $HOME via XBLOOM_TOKEN_FILE.
     if (created || dir.endsWith("/xbloom-mcp")) chmodSync(dir, 0o700);
-    const tmp = `${this.path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, this.path);
+    // Never write the token where another user could read or swap the file.
+    const st = statSync(dir);
+    if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+      throw new Error(`Refusing to save the token: ${dir} is not owned by you`);
+    }
+    if (st.mode & 0o022) throw new Error(`Refusing to save the token: ${dir} is writable by other users`);
+    const tmp = `${this.path}.${randomBytes(8).toString("hex")}.tmp`;
+    try {
+      // "wx" fails if anything (a file or a symlink) is already there.
+      writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+      renameSync(tmp, this.path);
+    } catch (e) {
+      rmSync(tmp, { force: true });
+      throw e;
+    }
   }
 
   clear() {

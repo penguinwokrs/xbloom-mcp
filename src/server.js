@@ -13,7 +13,11 @@ const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 export function createHandler(client) {
   return async function handle(msg) {
-    const { id, method, params = {} } = msg;
+    if (!msg || typeof msg !== "object" || Array.isArray(msg)) {
+      return { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } };
+    }
+    const { id, method } = msg;
+    const params = msg.params && typeof msg.params === "object" ? msg.params : {};
     const isRequest = id !== undefined && id !== null;
     const ok = (result) => (isRequest ? { jsonrpc: "2.0", id, result } : null);
     const fail = (code, message) => (isRequest ? { jsonrpc: "2.0", id, error: { code, message } } : null);

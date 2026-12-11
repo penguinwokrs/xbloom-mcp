@@ -74,6 +74,13 @@ export const SPEC = {
     "The pause after each pour is then next start - this start - volume_ml / flow_rate, rounded.",
 };
 
+const MAX_NAME = 60;
+
+/** Text without control characters, with runs of whitespace collapsed. */
+export function cleanText(s) {
+  return String(s ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim();
+}
+
 function num(v) {
   if (typeof v === "number") return Number.isFinite(v) ? v : undefined;
   if (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) return Number(v);
@@ -108,8 +115,9 @@ function parseRatio(v) {
 
 function parseCup(v) {
   if (v === undefined || v === null || v === "") return undefined;
-  if (typeof v === "number") return CUP_NAMES[v];
-  return CUP_ALIASES[String(v).trim().toLowerCase()];
+  if (typeof v === "number") return Object.hasOwn(CUP_NAMES, v) ? CUP_NAMES[v] : undefined;
+  const key = String(v).trim().toLowerCase();
+  return Object.hasOwn(CUP_ALIASES, key) ? CUP_ALIASES[key] : undefined;
 }
 
 function parseBool(v) {
@@ -148,7 +156,7 @@ export function checkDefaults(defaults = {}) {
       }
       case "pattern": {
         const p = String(v).trim().toLowerCase();
-        p in PATTERNS ? (clean[k] = p) : bad(k, v, "is not centered, spiral or circular");
+        Object.hasOwn(PATTERNS, p) ? (clean[k] = p) : bad(k, v, "is not centered, spiral or circular");
         break;
       }
       case "flow_rate": {
@@ -195,7 +203,8 @@ export function prepareRecipe(input, { ratioMismatch = "error", defaults = {} } 
   const d = { ...DEFAULTS, ...checked.clean };
 
   // name (filled in at the end when not given)
-  const name = typeof src.name === "string" ? src.name.trim() : "";
+  const name = typeof src.name === "string" ? cleanText(src.name) : "";
+  if (name.length > MAX_NAME) errors.push(`name: ${name.length} characters; keep it to ${MAX_NAME}`);
   recipe.name = name;
 
   // cup type
@@ -298,8 +307,10 @@ export function prepareRecipe(input, { ratioMismatch = "error", defaults = {} } 
   const pours = inPours.map((p, i) => {
     const n = i + 1;
     const out = {};
-    out.name = typeof p.name === "string" && p.name.trim()
-      ? p.name.trim()
+    const pname = typeof p.name === "string" ? cleanText(p.name) : "";
+    if (pname.length > MAX_NAME) errors.push(`pours[${i}].name: ${pname.length} characters; keep it to ${MAX_NAME}`);
+    out.name = pname
+      ? pname
       : isTea ? `Steep ${n}` : i === 0 ? "Bloom" : `Pour ${n}`;
 
     // volume
@@ -342,7 +353,7 @@ export function prepareRecipe(input, { ratioMismatch = "error", defaults = {} } 
       if (!isTea) defaulted.pattern.push(n);
     } else {
       const pat = String(p.pattern).trim().toLowerCase();
-      if (!(pat in PATTERNS)) errors.push(`pours[${i}].pattern: '${p.pattern}' is not centered, spiral or circular`);
+      if (!Object.hasOwn(PATTERNS, pat)) errors.push(`pours[${i}].pattern: '${p.pattern}' is not centered, spiral or circular`);
       out.pattern = pat;
     }
 
@@ -402,7 +413,7 @@ export function prepareRecipe(input, { ratioMismatch = "error", defaults = {} } 
     else if (!isTea && pz > 59) warnings.push(`pours[${i}].pause_seconds: ${pz} s is above 59, which the app may not allow`);
   });
 
-  if (pours.length > 9) warnings.push(`pours: ${pours.length} pours; the app allows up to 9`);
+  if (pours.length > 9) errors.push(`pours: ${pours.length} pours; the app allows up to 9`);
   if (isTea && pours.length > 3) warnings.push(`pours: ${pours.length} steeps; the tea brewer takes up to 3`);
   const which = (list) => (list.length === pours.length ? "every pour" : `pour ${list.join(", ")}`);
   if (defaulted.temperature_c.length) assumed.push(`temperature_c: ${d.temperature_c} for ${which(defaulted.temperature_c)}`);
@@ -548,18 +559,18 @@ function cloudPours(raw) {
 
 function repairName(name) {
   // The server sometimes returns a no-break space as UTF-8 read as Latin-1.
-  return String(name ?? "").replace(/Â |Â /g, " ").split(/\s+/).join(" ").trim();
+  return String(name ?? "").replace(/Â |Â /g, " ").replace(/\s+/g, " ").trim().replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
 }
 
 /** Convert a cloud recipe (list item or RecipeDetail recipeVo) to the agent-facing shape. */
 export function fromCloud(raw) {
-  const cup = CUP_NAMES[Number(raw.cupType)] ?? "omni";
+  const cup = parseCup(Number(raw.cupType)) ?? "omni";
   const isTea = cup === "tea";
   const pours = cloudPours(raw).map((p, i) => ({
-    name: p.theName || (isTea ? `Steep ${i + 1}` : i === 0 ? "Bloom" : `Pour ${i + 1}`),
+    name: cleanText(p.theName) || (isTea ? `Steep ${i + 1}` : i === 0 ? "Bloom" : `Pour ${i + 1}`),
     volume_ml: Number(p.volume),
     temperature_c: Number(p.temperature),
-    pattern: PATTERN_NAMES[Number(p.pattern)] ?? "spiral",
+    pattern: Object.hasOwn(PATTERN_NAMES, Number(p.pattern)) ? PATTERN_NAMES[Number(p.pattern)] : "spiral",
     flow_rate: Number(p.flowRate ?? DEFAULTS.flow_rate),
     pause_seconds: Number(p.pausing ?? 0),
     agitate_before: Number(p.isEnableVibrationBefore) === 1,
