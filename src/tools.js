@@ -1,0 +1,279 @@
+// MCP tools, the server instructions and the new_recipe prompt.
+
+import { prepareRecipe, summarize, toCloudBody, fromCloud, mergeEdit, SPEC } from "./recipe.js";
+import { shareIdFrom } from "./xbloom.js";
+
+export const INSTRUCTIONS = `xBloom Studio recipe manager for the user's own xBloom cloud account.
+
+Creating a recipe from a pasted recipe, a share link or a description (for example "the recipe that won a competition"):
+1. Gather the source. For a named public recipe, search the web for the original and keep its URL; never present invented numbers as the original. For a share-h5.xbloom.com link, call xbloom_fetch_shared_recipe.
+2. Map it onto the recipe fields (xbloom_recipe_spec lists them). Recipes written as cumulative weights use pours[].until_ml; recipes written as start times use pours[].start_s.
+3. Call xbloom_validate_recipe. It returns missing, errors, warnings and assumed.
+4. Ask the user about everything in missing and errors in one round of questions, offering concrete choices. Never guess grind_size: a recipe written for another grinder (clicks, microns) has to be translated by the user to the xBloom number.
+5. Show the summary together with the assumed defaults and warnings, then call xbloom_create_recipe once the user agrees.
+
+Editing: call xbloom_get_recipe first and pass only the fields that change; a new pours list replaces the old one whole.
+Deleting: call xbloom_delete_recipe without confirm to show what would go, ask the user, then call it again with confirm: true.
+Answer the user in the language they write in.`;
+
+const pourSchema = {
+  type: "object",
+  properties: {
+    name: { type: "string", description: "Step name. Default: Bloom, Pour 2, ... (tea: Steep 1, ...)" },
+    volume_ml: { type: "number", description: "Water for this pour only, in ml (1-240)" },
+    until_ml: { type: "number", description: "Cumulative target after this pour, in ml. Use instead of volume_ml for every pour." },
+    temperature_c: {
+      type: ["number", "string"],
+      description: "40-95, or 'RT' (room temperature) or 'BP' (boiling point). Falls back to the top-level temperature_c.",
+    },
+    pattern: { type: "string", enum: ["centered", "spiral", "circular"], description: "Default spiral" },
+    flow_rate: { type: "number", description: "3.0-3.5 ml/s. Default 3.0" },
+    pause_seconds: { type: "integer", description: "Wait after this pour, in seconds. Default 0" },
+    start_s: { type: "number", description: "When this pour starts, in seconds from the start. Use instead of pause_seconds for every pour." },
+    agitate_before: { type: "boolean", description: "Vibrate the dripper before the pour. Default false" },
+    agitate_after: { type: "boolean", description: "Vibrate the dripper after the pour. Default false" },
+  },
+};
+
+const recipeProps = {
+  name: { type: "string", description: "Recipe name as shown in the xBloom app" },
+  cup_type: { type: "string", enum: ["omni", "other", "xpod", "tea"], description: "Default omni (Omni dripper)" },
+  dose_g: { type: "number", description: "Coffee or tea dose in grams" },
+  ratio: {
+    type: ["number", "string"],
+    description: "Water ratio N of 1:N. Leave out to derive it from the pours; if given, it must match the pours.",
+  },
+  grind_size: { type: "number", description: "xBloom grinder setting (coffee only). Ask the user; never convert from another grinder." },
+  grind_rpm: { type: "number", description: "Grinder speed 60-120 in steps of 10. Default 90" },
+  temperature_c: { type: ["number", "string"], description: "Temperature for every pour that has none of its own" },
+  pours: { type: "array", items: pourSchema, description: "Pour steps in order (tea: steeps)" },
+  bypass: {
+    type: "object",
+    description: "Bypass water added after brewing. Leave out for none.",
+    properties: { volume_ml: { type: "number" }, temperature_c: { type: ["number", "string"] } },
+  },
+  color: { type: "string", description: "Card color #RRGGBB" },
+};
+
+export const TOOLS = [
+  {
+    name: "xbloom_recipe_spec",
+    description: "Recipe fields, required values, defaults and machine limits. Read it before mapping a recipe onto the fields.",
+    inputSchema: { type: "object", properties: {} },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "xbloom_validate_recipe",
+    description:
+      "Check a recipe without saving it. Returns missing (ask the user), errors (fix or ask), warnings, assumed (defaults filled in) and a summary. Needs no login.",
+    inputSchema: { type: "object", properties: recipeProps },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "xbloom_create_recipe",
+    description:
+      "Save a new recipe to the user's xBloom account; it appears in the xBloom app. Refused while anything is missing or invalid, so validate first.",
+    inputSchema: { type: "object", properties: recipeProps, required: ["name", "dose_g", "pours"] },
+  },
+  {
+    name: "xbloom_list_recipes",
+    description: "List the recipes the user created on their xBloom account, with ids and share links.",
+    inputSchema: { type: "object", properties: {} },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "xbloom_get_recipe",
+    description: "Read one of the user's recipes in full, in the same shape the create and edit tools take.",
+    inputSchema: {
+      type: "object",
+      properties: { recipe_id: { type: ["integer", "string"], description: "Id from xbloom_list_recipes" } },
+      required: ["recipe_id"],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "xbloom_edit_recipe",
+    description: "Change one of the user's recipes. Pass only the fields that change; pours, if given, replace the whole list.",
+    inputSchema: {
+      type: "object",
+      properties: { recipe_id: { type: ["integer", "string"], description: "Id from xbloom_list_recipes" }, ...recipeProps },
+      required: ["recipe_id"],
+    },
+  },
+  {
+    name: "xbloom_delete_recipe",
+    description:
+      "Delete one of the user's recipes. This cannot be undone. Without confirm: true it only shows which recipe would be deleted.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        recipe_id: { type: ["integer", "string"], description: "Id from xbloom_list_recipes" },
+        confirm: { type: "boolean", description: "true only after the user has agreed to delete this recipe" },
+      },
+      required: ["recipe_id"],
+    },
+    annotations: { destructiveHint: true },
+  },
+  {
+    name: "xbloom_fetch_shared_recipe",
+    description:
+      "Read a recipe from an xBloom share link (share-h5.xbloom.com/?id=...). Returns it in the shape xbloom_create_recipe takes. Needs no login.",
+    inputSchema: {
+      type: "object",
+      properties: { share_url: { type: "string", description: "Share URL or its id value" } },
+      required: ["share_url"],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "xbloom_auth_status",
+    description: "Whether a saved xBloom session exists. Never returns the token.",
+    inputSchema: { type: "object", properties: {} },
+    annotations: { readOnlyHint: true },
+  },
+];
+
+export const PROMPTS = [
+  {
+    name: "new_recipe",
+    description: "Create an xBloom recipe from pasted text, a share link or a description",
+    arguments: [{ name: "source", description: "The recipe text, a share link, or what to look for", required: true }],
+  },
+];
+
+export function getPrompt(name, args = {}) {
+  if (name !== "new_recipe") throw new Error(`Unknown prompt: ${name}`);
+  const source = String(args.source ?? "").trim();
+  return {
+    description: PROMPTS[0].description,
+    messages: [
+      {
+        role: "user",
+        content: {
+          type: "text",
+          text:
+            `Create an xBloom recipe from the following, following the xbloom server's workflow ` +
+            `(gather the source, xbloom_validate_recipe, ask me about what is missing or invalid, ` +
+            `show the summary, then xbloom_create_recipe once I agree):\n\n${source}`,
+        },
+      },
+    ],
+  };
+}
+
+function report(prep) {
+  const { recipe, errors, warnings, missing, assumed } = prep;
+  return {
+    ok: errors.length === 0 && missing.length === 0,
+    missing,
+    errors,
+    warnings,
+    assumed,
+    summary: summarize(recipe),
+    recipe,
+  };
+}
+
+const PRESERVED = ["theSubsetId", "subSetType", "isShortcuts", "adaptedModel", "createTimeStamp", "appPlace"];
+
+function listItem(raw) {
+  const r = fromCloud(raw);
+  const item = { recipe_id: r.recipe_id, name: r.name, cup_type: r.cup_type, dose_g: r.dose_g, ratio: r.ratio };
+  if (r.cup_type !== "tea") Object.assign(item, { grind_size: r.grind_size, grind_rpm: r.grind_rpm });
+  item.pours = r.pours.length;
+  item.total_water_ml = r.total_water_ml;
+  if (r.share_url) item.share_url = r.share_url;
+  return item;
+}
+
+/** Run a tool. Returns a plain object; throws for failures. */
+export async function callTool(client, name, args = {}) {
+  switch (name) {
+    case "xbloom_recipe_spec":
+      return SPEC;
+
+    case "xbloom_validate_recipe":
+      return report(prepareRecipe(args));
+
+    case "xbloom_create_recipe": {
+      const prep = prepareRecipe(args);
+      const rep = report(prep);
+      if (!rep.ok) return { created: false, reason: "The recipe is incomplete or invalid; nothing was saved.", ...rep };
+      const id = await client.createRecipe(toCloudBody(prep.recipe));
+      let share_url = null;
+      if (id !== null) {
+        try {
+          share_url = fromCloud((await client.getRecipe(id)) ?? {}).share_url ?? null;
+        } catch {
+          // The recipe is saved; the link is a nicety.
+        }
+      }
+      return { created: true, recipe_id: id, share_url, warnings: rep.warnings, assumed: rep.assumed, summary: rep.summary };
+    }
+
+    case "xbloom_list_recipes": {
+      const all = await client.listRecipes();
+      return { count: all.length, recipes: all.map(listItem) };
+    }
+
+    case "xbloom_get_recipe": {
+      const raw = await client.getRecipe(args.recipe_id);
+      if (!raw) throw new Error(`Recipe ${args.recipe_id} was not found on this account`);
+      const r = fromCloud(raw);
+      return { ...r, summary: summarize(r) };
+    }
+
+    case "xbloom_edit_recipe": {
+      const raw = await client.getRecipe(args.recipe_id);
+      if (!raw) throw new Error(`Recipe ${args.recipe_id} was not found on this account`);
+      const current = fromCloud(raw);
+      const changes = { ...args };
+      delete changes.recipe_id;
+      if (!Object.keys(changes).length) throw new Error("No changes were given");
+      const touchesWater = changes.ratio !== undefined || changes.pours !== undefined || changes.dose_g !== undefined;
+      const prep = prepareRecipe(mergeEdit(current, changes), { ratioMismatch: touchesWater ? "error" : "warn" });
+      const rep = report(prep);
+      if (!rep.ok) return { updated: false, reason: "The edited recipe is incomplete or invalid; nothing was saved.", ...rep };
+      const body = toCloudBody(prep.recipe);
+      const keep = [...PRESERVED];
+      // The app keeps bypass values even with bypass off, and a recipe may have the grinder off.
+      if (changes.bypass === undefined) keep.push("isEnableBypassWater", "bypassTemp", "bypassVolume");
+      if (changes.cup_type === undefined) keep.push("cupType", "isSetGrinderSize");
+      for (const k of keep) if (raw[k] !== undefined && raw[k] !== null) body[k] = raw[k];
+      await client.updateRecipe(raw.tableId, body);
+      return { updated: true, recipe_id: raw.tableId, warnings: rep.warnings, summary: rep.summary };
+    }
+
+    case "xbloom_delete_recipe": {
+      const raw = await client.getRecipe(args.recipe_id);
+      if (!raw) throw new Error(`Recipe ${args.recipe_id} was not found on this account`);
+      const r = fromCloud(raw);
+      if (args.confirm !== true) {
+        return {
+          deleted: false,
+          recipe_id: r.recipe_id,
+          name: r.name,
+          summary: summarize(r),
+          next: "Ask the user to confirm, then call again with confirm: true.",
+        };
+      }
+      await client.deleteRecipe(raw.tableId);
+      return { deleted: true, recipe_id: r.recipe_id, name: r.name };
+    }
+
+    case "xbloom_fetch_shared_recipe": {
+      const id = shareIdFrom(args.share_url);
+      if (!id) throw new Error("Give a share-h5.xbloom.com link or its id value");
+      const r = fromCloud(await client.fetchShared(id));
+      delete r.recipe_id;
+      delete r.share_url;
+      return { recipe: r, summary: summarize(r) };
+    }
+
+    case "xbloom_auth_status":
+      return client.status();
+
+    default:
+      throw new Error(`Unknown tool: ${name}`);
+  }
+}

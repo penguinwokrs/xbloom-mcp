@@ -1,0 +1,12 @@
+{
+  "name": "xbloom-mcp",
+  "version": "0.1.0",
+  "description": "Local stdio MCP server for managing xBloom Studio recipes on your own xBloom cloud account",
+  "type": "module",
+  "bin": { "xbloom-mcp": "src/server.js" },
+  "files": ["src"],
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test" },
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/penguinwokrs/xbloom-mcp.git" }
+}
