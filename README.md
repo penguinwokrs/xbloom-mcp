@@ -104,7 +104,7 @@ Only the **dose** and the **water** are required. The water can be given as `tot
 | `use_grinder` | `false` for a recipe that pours without grinding, such as a rinse |
 | `grind_size`, `grind_rpm` | The xBloom grinder scale; rpm from 60 to 120 |
 | `temperature_c` | For every pour that has none: 40–95, `RT` or `BP` |
-| `pours[]` | `volume_ml` or `until_ml` (cumulative), whole ml; `temperature_c`; `pattern` (`centered` / `spiral` / `circular`); `flow_rate` (3.0–3.5 ml/s); `pause_seconds` or `start_s`; `agitate_before` / `agitate_after` |
+| `pours[]` | `volume_ml` or `until_ml` (cumulative), whole ml (the last pour is adjusted); `temperature_c`; `pattern` (`centered` / `spiral` / `circular`); `flow_rate` (3.0–3.5 ml/s); `pause_seconds` or `start_s`; `agitate_before` / `agitate_after` |
 | `bypass` | `{ volume_ml, temperature_c }`, water added after brewing |
 | `color` | Card color, `#RRGGBB` |
 
@@ -119,8 +119,9 @@ The limits come from two sources that do not fully agree: [xbloom-py](https://gi
 Some rules were found on a live account rather than in either source, and are always errors:
 
 - `dose_g` must be whole grams. The cloud refuses 17.5 g.
-- Each pour must be whole ml, and the pours must add up to exactly `dose_g` × ratio, cut to whole ml. The cloud saves 30.9 ml pours, but the app then reports that the pour total and the ratio do not match.
-- When the server splits the water itself (from `total_water_ml` or `ratio`, or when an edit changes the water), every pour is rounded down and the last pour takes the whole remainder, as the app does.
+- Pours are whole ml, and they must add up to exactly `dose_g` × ratio, cut to whole ml. The cloud saves 30.9 ml pours, but the app then reports that the pour total and the ratio do not match.
+- As in xBloom itself, the last pour takes up the difference, however many pours there are. Pours are cut to whole ml and the last pour is set so the total matches `total_water_ml`, the ratio, or the sum of the pours. For example, 7 × 30 ml at 18 g and 1:12 becomes 30 ml × 6 and 36 ml. The result lists the change under `assumed`.
+- A difference of more than 5% of the total is an error rather than an adjustment, because the recipe was probably misread.
 
 ## Configuration
 

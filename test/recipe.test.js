@@ -198,15 +198,26 @@ test("doses must be whole grams", () => {
   assert.deepEqual(prepareRecipe({ ...r, dose_g: 18 }).errors, []);
 });
 
-test("pours are whole ml and add up to dose x ratio", () => {
-  // The JBrC 2026 recipe at 18 g: 7 pours of 30.9 ml showed a mismatch error in the app.
+test("the last pour takes up the difference, as xBloom does", () => {
   const r = { name: "w", dose_g: 18, grind_size: 60, temperature_c: 90 };
+  // The JBrC 2026 recipe (7 x 30 ml at 17.5 g) moved to 18 g at 1:12: the last pour makes 216 ml.
+  const jbrc = prepareRecipe({ ...r, ratio: 12, pours: Array(7).fill({ volume_ml: 30 }) });
+  assert.deepEqual(jbrc.errors, []);
+  assert.deepEqual(jbrc.recipe.pours.map((p) => p.volume_ml), [30, 30, 30, 30, 30, 30, 36]);
+  assert.ok(jbrc.assumed.some((a) => a.includes("30 -> 36 ml")));
+  assert.deepEqual(
+    prepareRecipe({ ...r, total_water_ml: 216, pours: Array(7).fill({ volume_ml: 30 }) }).recipe.pours.map((p) => p.volume_ml).at(-1),
+    36,
+  );
+  // Fractional pours are cut to whole ml; 30.9 ml pours showed a mismatch error in the app.
   const frac = prepareRecipe({ ...r, pours: [...Array(6).fill({ volume_ml: 30.9 }), { volume_ml: 30.6 }] });
-  assert.ok(frac.errors.some((e) => e.includes("whole ml per pour")));
-  const whole = prepareRecipe({ ...r, pours: [...Array(6).fill({ volume_ml: 31 }), { volume_ml: 30 }] });
-  assert.deepEqual(whole.errors, []);
-  assert.equal(whole.recipe.ratio, 12);
-  // 251 ml / 15 g = 16.73 -> stored as 16.7, and 15 x 16.7 = 250.5 counts as 250, not 251.
-  const off = prepareRecipe({ ...r, dose_g: 15, pours: [{ volume_ml: 251 - 240 }, { volume_ml: 240 }] });
-  assert.ok(off.errors.some((e) => e.startsWith("ratio:") && e.includes("250")), JSON.stringify(off.errors));
+  assert.deepEqual(frac.errors, []);
+  assert.deepEqual(frac.recipe.pours.map((p) => p.volume_ml), [30, 30, 30, 30, 30, 30, 36]);
+  assert.equal(frac.recipe.ratio, 12);
+  // 251 ml / 15 g is stored as 1:16.7, and 15 x 16.7 = 250.5 counts as 250: the last pour makes 250.
+  const off = prepareRecipe({ ...r, dose_g: 15, pours: [{ volume_ml: 11 }, { volume_ml: 240 }] });
+  assert.deepEqual(off.recipe.pours.map((p) => p.volume_ml), [11, 239]);
+  assert.ok(off.warnings.some((w) => w.startsWith("total:")));
+  // Far off is a misread recipe, not rounding.
+  assert.ok(prepareRecipe({ ...r, ratio: 15, pours: [{ volume_ml: 200 }] }).errors.some((e) => e.startsWith("ratio:")));
 });

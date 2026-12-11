@@ -61,7 +61,7 @@ export const SPEC = {
     grind_rpm: "60-120; the app uses steps of 10",
     ratio: "1:N, the app uses N from 5 to 25 in steps of 0.5",
     pours: "1-9 pours; tea: at most 3 steeps of 90 ml",
-    "pours[].volume_ml": "whole ml, 1-240 per pour; the pours must add up to exactly dose x ratio (cut to whole ml)",
+    "pours[].volume_ml": "1-240 per pour, whole ml; the last pour is adjusted so the pours add up to dose x ratio (cut to whole ml), as xBloom does; more than 5% off is an error",
     "pours[].temperature_c": "40-95, or 'RT' (room temperature, stored as 20) or 'BP' (boiling point, stored as 98)",
     "pours[].pattern": "centered, spiral, circular",
     "pours[].flow_rate": "3.0-3.5 ml/s",
@@ -342,11 +342,6 @@ export function prepareRecipe(input, { ratioMismatch = "error", defaults = {} } 
       else if (vol <= 0) errors.push(`pours[${i}].volume_ml: ${vol} must be above 0`);
     }
     if (vol !== undefined && vol > 0) {
-      if (!Number.isInteger(vol)) {
-        // The app reports "セグメント累積水量と抽出比率が不一致" for these (seen on a live account):
-        // the machine works in whole ml, and the pours must add up to exactly dose x ratio.
-        errors.push(`pours[${i}].volume_ml: ${vol} ml; xBloom only takes whole ml per pour`);
-      }
       if (vol > 240) errors.push(`pours[${i}].volume_ml: ${vol} ml is above 240`);
       if (isTea && vol > 90) warnings.push(`pours[${i}].volume_ml: ${vol} ml is above the 90 ml the tea brewer takes per steep`);
     }
@@ -440,21 +435,74 @@ export function prepareRecipe(input, { ratioMismatch = "error", defaults = {} } 
   if (defaulted.pause_seconds.length) assumed.push(`pause_seconds: ${d.pause_seconds} for ${which(defaulted.pause_seconds)}`);
   recipe.pours = pours;
 
-  // ratio and total water
-  const vols = pours.map((p) => p.volume_ml);
-  const total = vols.length && vols.every((v) => typeof v === "number") ? round1(vols.reduce((a, b) => a + b, 0)) : undefined;
-  recipe.total_water_ml = total;
-  if (givenWater !== undefined && total !== undefined && Math.abs(givenWater - total) > 0.5) {
-    errors.push(`total_water_ml: ${givenWater} ml, but the pours add up to ${total} ml`);
-  }
   let ratio = src.ratio !== undefined ? parseRatio(src.ratio) : undefined;
   if (src.ratio !== undefined && (ratio === undefined || ratio <= 0)) {
     errors.push(`ratio: '${src.ratio}' must be a number N or '1:N'`);
     ratio = undefined;
   }
+
+  // Whole ml, with the last pour taking up any difference, however many pours there are. This is
+  // xBloom's rule: the machine works in whole ml and needs the pours to add up to exactly
+  // dose x ratio, cut to whole ml. Otherwise the app reports "セグメント累積水量と抽出比率が不一致".
+  const vols = pours.map((p) => p.volume_ml);
+  const allVols = vols.length > 0 && vols.every((v) => typeof v === "number" && v > 0);
+  if (allVols) {
+    const sum = vols.reduce((a, b) => a + b, 0);
+    let target;
+    let from = "";
+    if (givenWater !== undefined && givenWater > 0) {
+      from = "total_water_ml";
+      if (Number.isInteger(givenWater)) target = givenWater;
+      else errors.push(`total_water_ml: ${givenWater} ml; xBloom only takes whole ml (${Math.floor(givenWater)} or ${Math.ceil(givenWater)})`);
+    } else if (ratio !== undefined && dose && ratioMismatch !== "warn") {
+      target = Math.floor(dose * ratio + 1e-6);
+      from = "ratio";
+    } else {
+      target = Math.round(sum);
+    }
+    if (target !== undefined && src.ratio === undefined && dose && !isTea) {
+      const r = round1(target / dose);
+      const counted = Math.floor(dose * r + 1e-6);
+      if (counted !== target) {
+        warnings.push(
+          `total: ${target} ml / ${dose} g is stored as 1:${r}, which the machine counts as ${counted} ml; ` +
+            `the last pour makes up ${counted} ml instead`,
+        );
+        target = counted;
+      }
+    }
+    if (target !== undefined && from && Math.abs(sum - target) > target * 0.05) {
+      // Too far off to be rounding: the recipe was probably misread.
+      errors.push(
+        from === "ratio"
+          ? `ratio: 1:${ratio} with ${dose} g means ${target} ml, but the pours add up to ${round1(sum)} ml`
+          : `total_water_ml: ${givenWater} ml, but the pours add up to ${round1(sum)} ml`,
+      );
+      target = undefined;
+    }
+    if (target !== undefined) {
+      const whole = vols.map((v) => Math.floor(v + 1e-9));
+      const last = target - whole.slice(0, -1).reduce((a, b) => a + b, 0);
+      whole[whole.length - 1] = last;
+      if (last <= 0 || last > 240) {
+        errors.push(`pours: to make ${target} ml the last pour would be ${last} ml; give pours that add up to about ${target} ml`);
+      } else if (whole.some((v, i) => v !== vols[i])) {
+        const lastWas = vols[vols.length - 1];
+        assumed.push(
+          `pours: whole ml, the last pour ${lastWas} -> ${last} ml so they add up to ${target} ml (xBloom adjusts the last pour)`,
+        );
+        whole.forEach((v, i) => (pours[i].volume_ml = v));
+      }
+    }
+  }
+
+  // ratio and total water
+  const total = allVols ? round1(pours.reduce((a, p) => a + p.volume_ml, 0)) : vols.length && vols.every((v) => typeof v === "number") ? round1(vols.reduce((a, b) => a + b, 0)) : undefined;
+  recipe.total_water_ml = total;
+
   let mismatch = false;
   if (ratio !== undefined) {
-    if (dose !== undefined && total !== undefined && Math.abs(dose * ratio - total) > 0.5) {
+    if (dose !== undefined && total !== undefined && Math.abs(dose * ratio - total) > 0.5 && !errors.some((e) => e.startsWith("ratio:"))) {
       mismatch = true;
       (ratioMismatch === "warn" ? warnings : errors).push(
         `ratio: 1:${ratio} with ${dose} g means ${round1(dose * ratio)} ml, but the pours add up to ${total} ml`,
@@ -470,7 +518,7 @@ export function prepareRecipe(input, { ratioMismatch = "error", defaults = {} } 
     ratio = round1(ratio);
     if (!isTea && (ratio < 5 || ratio > 25)) warnings.push(`ratio: 1:${ratio} is outside the app's 1:5-1:25`);
     // The machine accepts a recipe only when dose x ratio, cut to whole ml, equals the sum of the pours.
-    if (!mismatch && !isTea && dose && total !== undefined && Number.isInteger(total) && Math.floor(dose * ratio + 1e-6) !== total) {
+    if (!mismatch && !errors.some((e) => e.startsWith("ratio:")) && !isTea && dose && total !== undefined && Number.isInteger(total) && Math.floor(dose * ratio + 1e-6) !== total) {
       const ok = [-2, -1, 1, 2].map((k) => total + k).filter((t) => Math.floor(dose * round1(t / dose) + 1e-6) === t);
       errors.push(
         `ratio: ${dose} g x 1:${ratio} is ${round1(dose * ratio)} ml, which the machine counts as ${Math.floor(dose * ratio + 1e-6)} ml, ` +
