@@ -1,0 +1,10 @@
+{
+  "cup_type": "omni",
+  "grind_size": 50,
+  "grind_rpm": 60,
+  "temperature_c": 92,
+  "pattern": "spiral",
+  "flow_rate": 3.0,
+  "pause_seconds": 0,
+  "split": { "pours": 5, "pause_seconds": 15 }
+}

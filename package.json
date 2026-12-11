@@ -1,12 +1,16 @@
 {
   "name": "xbloom-mcp",
-  "version": "0.1.0",
-  "description": "Local stdio MCP server for managing xBloom Studio recipes on your own xBloom cloud account",
+  "version": "0.2.0",
+  "description": "Local stdio MCP server for creating, editing and deleting xBloom Studio coffee recipes on your own xBloom account",
+  "keywords": ["mcp", "model-context-protocol", "mcp-server", "xbloom", "xbloom-studio", "coffee", "pour-over", "recipe", "claude-code"],
   "type": "module",
   "bin": { "xbloom-mcp": "src/server.js" },
-  "files": ["src"],
+  "files": ["src", "defaults.example.json", "THIRD_PARTY_NOTICES.md"],
   "engines": { "node": ">=22" },
   "scripts": { "test": "node --test" },
+  "author": "penguinwokrs",
   "license": "MIT",
+  "homepage": "https://github.com/penguinwokrs/xbloom-mcp#readme",
+  "bugs": { "url": "https://github.com/penguinwokrs/xbloom-mcp/issues" },
   "repository": { "type": "git", "url": "git+https://github.com/penguinwokrs/xbloom-mcp.git" }
 }
