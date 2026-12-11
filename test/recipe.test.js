@@ -158,3 +158,23 @@ test("zero and negative volumes are errors", () => {
   assert.ok(prepareRecipe({ ...r, pours: [{ volume_ml: 0 }, { volume_ml: 225 }] }).errors.some((e) => e.startsWith("pours[0].volume_ml")));
   assert.ok(prepareRecipe({ ...r, pours: [{ volume_ml: -5 }, { volume_ml: 230 }] }).errors.some((e) => e.startsWith("pours[0].volume_ml")));
 });
+
+test("recipes without grinding (rinse) round-trip", () => {
+  // Shape of a rinse recipe as the cloud returned it on a real account.
+  const raw = {
+    tableId: 2569449, theName: "リンス", cupType: 3, dose: 5, grandWater: 10.5, isSetGrinderSize: 2, rpm: 120,
+    isEnableBypassWater: 2, theColor: "#ADBDDB",
+    pourList: [{ flowRate: 3, isEnableVibrationAfter: 2, isEnableVibrationBefore: 2, pattern: 3, pausing: 5, temperature: 95, theName: "Bloom", volume: 52 }],
+  };
+  const r = fromCloud(raw);
+  assert.equal(r.use_grinder, false);
+  assert.equal("grind_size" in r, false);
+  const prep = prepareRecipe(r, { ratioMismatch: "warn" });
+  assert.deepEqual(prep.missing, []);
+  assert.deepEqual(prep.errors, []);
+  const body = toCloudBody(prep.recipe);
+  assert.equal(body.isSetGrinderSize, 2);
+  assert.equal("grinderSize" in body, false);
+  assert.equal(body.rpm, 120);
+  assert.match(prepareRecipe({ ...r, use_grinder: false }).recipe.name, /リンス/);
+});

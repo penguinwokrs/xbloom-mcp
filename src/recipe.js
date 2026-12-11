@@ -43,6 +43,7 @@ export const SPEC = {
   ],
   defaults: {
     cup_type: "omni",
+    use_grinder: "true (false: pour without grinding, e.g. a rinse; grind_size is then not needed)",
     grind_rpm: 90,
     "pours[].pattern": "spiral",
     "pours[].flow_rate": 3.0,
@@ -154,17 +155,21 @@ export function prepareRecipe(input, { ratioMismatch = "error" } = {}) {
   }
   recipe.dose_g = dose;
 
-  // grinder (coffee only)
+  // grinder (coffee only). use_grinder: false is a recipe that pours without grinding, e.g. a rinse.
+  const useGrinder = !isTea && src.use_grinder !== false && src.use_grinder !== "false";
+  recipe.use_grinder = useGrinder;
   if (isTea) {
     recipe.grind_size = null;
     recipe.grind_rpm = null;
   } else {
     const grind = num(src.grind_size);
-    if (grind === undefined) missing.push("grind_size");
+    if (grind === undefined) {
+      if (useGrinder) missing.push("grind_size");
+    }
     else if (grind < 1 || grind > 120) errors.push(`grind_size: ${grind} is outside 1-120`);
     else {
       if (!Number.isInteger(grind)) warnings.push(`grind_size: ${grind} is not a whole number`);
-      if (grind < 40 || grind > 80) {
+      if (useGrinder && (grind < 40 || grind > 80)) {
         warnings.push(`grind_size: ${grind} is outside 40-80, where the two sources' scales overlap; confirm it against the xBloom app`);
       }
     }
@@ -173,7 +178,7 @@ export function prepareRecipe(input, { ratioMismatch = "error" } = {}) {
     let rpm = num(src.grind_rpm);
     if (rpm === undefined) {
       rpm = DEFAULTS.grind_rpm;
-      assumed.push(`grind_rpm: ${rpm}`);
+      if (useGrinder) assumed.push(`grind_rpm: ${rpm}`);
     } else if (rpm < 60 || rpm > 120) errors.push(`grind_rpm: ${rpm} is outside 60-120`);
     else if (rpm % 10 !== 0) warnings.push(`grind_rpm: ${rpm} is not a multiple of 10, which the app uses`);
     recipe.grind_rpm = rpm;
@@ -363,7 +368,10 @@ export function summarize(r) {
   const head = [`${r.dose_g ?? "?"} g`];
   if (r.ratio !== undefined) head.push(`1:${r.ratio}`);
   if (r.total_water_ml !== undefined) head.push(`${r.total_water_ml} ml`);
-  if (r.cup_type !== "tea") head.push(`grind ${r.grind_size ?? "?"}`, `${r.grind_rpm ?? "?"} rpm`);
+  if (r.cup_type !== "tea") {
+    if (r.use_grinder === false) head.push("no grinding");
+    else head.push(`grind ${r.grind_size ?? "?"}`, `${r.grind_rpm ?? "?"} rpm`);
+  }
   lines.push(head.join(", "));
   let t = 0;
   (r.pours || []).forEach((p, i) => {
@@ -392,16 +400,17 @@ export function toCloudBody(r) {
     isEnableVibrationBefore: p.agitate_before ? 1 : 2,
     isEnableVibrationAfter: p.agitate_after ? 1 : 2,
   }));
-  return {
+  const grinds = !isTea && r.use_grinder !== false;
+  const body = {
     theName: r.name,
     dose: r.dose_g,
     grandWater: r.ratio,
     grinderSize: isTea ? 50 : r.grind_size,
-    rpm: isTea ? 60 : r.grind_rpm,
+    rpm: isTea ? 60 : r.grind_rpm ?? DEFAULTS.grind_rpm,
     cupType: CUP_TYPES[r.cup_type],
     adaptedModel: 1,
     isEnableBypassWater: r.bypass ? 1 : 2,
-    isSetGrinderSize: isTea ? 2 : 1,
+    isSetGrinderSize: grinds ? 1 : 2,
     theColor: r.color,
     theSubsetId: 0,
     bypassTemp: r.bypass ? r.bypass.temperature_c : 85.0,
@@ -412,6 +421,9 @@ export function toCloudBody(r) {
     isShortcuts: 2,
     pourDataJSONStr: JSON.stringify(pourList),
   };
+  // A recipe without grinding has no grind size in the app's own data.
+  if (body.grinderSize === undefined || body.grinderSize === null) delete body.grinderSize;
+  return body;
 }
 
 function cloudPours(raw) {
@@ -455,8 +467,9 @@ export function fromCloud(raw) {
     total_water_ml: round1(pours.reduce((a, p) => a + (p.volume_ml || 0), 0)),
   };
   if (!isTea) {
-    out.grind_size = Number(raw.grinderSize);
-    out.grind_rpm = Number(raw.rpm);
+    out.use_grinder = Number(raw.isSetGrinderSize) !== 2;
+    if (raw.grinderSize !== undefined && raw.grinderSize !== null) out.grind_size = Number(raw.grinderSize);
+    if (raw.rpm !== undefined && raw.rpm !== null) out.grind_rpm = Number(raw.rpm);
   }
   out.pours = pours;
   if (Number(raw.isEnableBypassWater) === 1) {

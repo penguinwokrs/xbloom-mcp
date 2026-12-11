@@ -43,6 +43,7 @@ const recipeProps = {
     type: ["number", "string"],
     description: "Water ratio N of 1:N. Leave out to derive it from the pours; if given, it must match the pours.",
   },
+  use_grinder: { type: "boolean", description: "false for a recipe that pours without grinding (e.g. a rinse). Default true" },
   grind_size: { type: "number", description: "xBloom grinder setting (coffee only). Ask the user; never convert from another grinder." },
   grind_rpm: { type: "number", description: "Grinder speed 60-120 in steps of 10. Default 90" },
   temperature_c: { type: ["number", "string"], description: "Temperature for every pour that has none of its own" },
@@ -179,7 +180,10 @@ const PRESERVED = ["theSubsetId", "subSetType", "isShortcuts", "adaptedModel", "
 function listItem(raw) {
   const r = fromCloud(raw);
   const item = { recipe_id: r.recipe_id, name: r.name, cup_type: r.cup_type, dose_g: r.dose_g, ratio: r.ratio };
-  if (r.cup_type !== "tea") Object.assign(item, { grind_size: r.grind_size, grind_rpm: r.grind_rpm });
+  if (r.cup_type !== "tea") {
+    if (r.use_grinder === false) item.use_grinder = false;
+    else Object.assign(item, { grind_size: r.grind_size, grind_rpm: r.grind_rpm });
+  }
   item.pours = r.pours.length;
   item.total_water_ml = r.total_water_ml;
   if (r.share_url) item.share_url = r.share_url;
@@ -238,7 +242,8 @@ export async function callTool(client, name, args = {}) {
       const keep = [...PRESERVED];
       // The app keeps bypass values even with bypass off, and a recipe may have the grinder off.
       if (changes.bypass === undefined) keep.push("isEnableBypassWater", "bypassTemp", "bypassVolume");
-      if (changes.cup_type === undefined) keep.push("cupType", "isSetGrinderSize");
+      if (changes.cup_type === undefined) keep.push("cupType");
+      if (changes.cup_type === undefined && changes.use_grinder === undefined) keep.push("isSetGrinderSize");
       for (const k of keep) if (raw[k] !== undefined && raw[k] !== null) body[k] = raw[k];
       await client.updateRecipe(raw.tableId, body);
       return { updated: true, recipe_id: raw.tableId, warnings: rep.warnings, summary: rep.summary };
