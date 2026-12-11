@@ -116,7 +116,7 @@ The limits come from two sources that do not fully agree: [xbloom-py](https://gi
 - the dose for each cup type
 - the longest pause: 59 or 255 s
 
-Some rules were found on a live account rather than in either source, and are always errors:
+Some rules were found on a live account rather than in either source:
 
 - `dose_g` must be whole grams. The cloud refuses 17.5 g.
 - Pours are whole ml, and they must add up to exactly `dose_g` × ratio, cut to whole ml. The cloud saves 30.9 ml pours, but the app then reports that the pour total and the ratio do not match.
