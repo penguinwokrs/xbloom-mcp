@@ -56,7 +56,7 @@ export const SPEC = {
   },
   limits: {
     cup_type: "omni (Omni dripper), other, xpod, tea",
-    dose_g: "error outside 1-31; the app's range per cup: omni 5-18, other 5-25, xpod 15, tea 1-5",
+    dose_g: "whole grams only (the cloud rejects 17.5); error outside 1-31; the app's range per cup: omni 5-18, other 5-25, xpod 15, tea 1-5",
     grind_size: "error outside 1-120; sources disagree on the scale (1-80 vs 40-120), so values below 40 or above 80 are warned",
     grind_rpm: "60-120; the app uses steps of 10",
     ratio: "1:N, the app uses N from 5 to 25 in steps of 0.5",
@@ -223,7 +223,10 @@ export function prepareRecipe(input, { ratioMismatch = "error", defaults = {} } 
   const dose = num(src.dose_g);
   if (dose === undefined) missing.push("dose_g");
   else if (dose < 1 || dose > 31) errors.push(`dose_g: ${dose} g is outside 1-31`);
-  else {
+  else if (!Number.isInteger(dose)) {
+    // The cloud rejects these with "The pouring data under this recipe is abnormal" (seen on a live account).
+    errors.push(`dose_g: ${dose} g; xBloom only accepts whole grams (${Math.floor(dose)} or ${Math.ceil(dose)})`);
+  } else {
     const [lo, hi] = CUP_DOSE[cup];
     if (dose < lo || dose > hi) warnings.push(`dose_g: ${dose} g is outside the app's ${lo}-${hi} g for cup_type ${cup}`);
   }

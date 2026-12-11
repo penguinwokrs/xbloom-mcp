@@ -191,3 +191,9 @@ test("prototype names are not valid patterns or cups, names are bounded", () => 
   const ten = Array.from({ length: 10 }, () => ({ volume_ml: 22.5 }));
   assert.ok(prepareRecipe({ ...base, pours: ten }).errors.some((e) => e.startsWith("pours:")));
 });
+
+test("doses must be whole grams", () => {
+  const r = { name: "w", grind_size: 50, temperature_c: 93, pours: [{ volume_ml: 210 }] };
+  assert.ok(prepareRecipe({ ...r, dose_g: 17.5 }).errors.some((e) => e.includes("whole grams (17 or 18)")));
+  assert.deepEqual(prepareRecipe({ ...r, dose_g: 18 }).errors, []);
+});
