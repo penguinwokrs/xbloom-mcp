@@ -61,7 +61,7 @@ export const SPEC = {
     grind_rpm: "60-120; the app uses steps of 10",
     ratio: "1:N, the app uses N from 5 to 25 in steps of 0.5",
     pours: "1-9 pours; tea: at most 3 steeps of 90 ml",
-    "pours[].volume_ml": "1-240 per pour",
+    "pours[].volume_ml": "whole ml, 1-240 per pour; the pours must add up to exactly dose x ratio (cut to whole ml)",
     "pours[].temperature_c": "40-95, or 'RT' (room temperature, stored as 20) or 'BP' (boiling point, stored as 98)",
     "pours[].pattern": "centered, spiral, circular",
     "pours[].flow_rate": "3.0-3.5 ml/s",
@@ -85,6 +85,17 @@ function num(v) {
   if (typeof v === "number") return Number.isFinite(v) ? v : undefined;
   if (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) return Number(v);
   return undefined;
+}
+
+/** Splits a whole number of ml into whole-ml parts proportional to weights (largest remainder). */
+function splitWhole(total, weights) {
+  const sum = weights.reduce((a, b) => a + b, 0);
+  const ideal = weights.map((w) => (w * total) / sum);
+  const out = ideal.map((x) => Math.floor(x + 1e-9));
+  let left = total - out.reduce((a, b) => a + b, 0);
+  const order = ideal.map((x, i) => [x - out[i], i]).sort((a, b) => b[0] - a[0] || b[1] - a[1]);
+  for (let k = 0; left > 0; k = (k + 1) % order.length, left--) out[order[k][1]]++;
+  return out;
 }
 
 function round1(n) {
@@ -285,13 +296,12 @@ export function prepareRecipe(input, { ratioMismatch = "error", defaults = {} } 
     const sp = split?.pause_seconds;
     if (water === undefined) missing.push("total_water_ml (or ratio, or pours)");
     else if (!split) missing.push("pours");
-    else {
-      const each = Math.floor((water / n) * 10) / 10;
-      inPours = Array.from({ length: n }, (_, i) => ({
-        volume_ml: i === n - 1 ? round1(water - each * (n - 1)) : each,
-        pause_seconds: i === n - 1 ? 0 : sp,
-      }));
-      assumed.push(`pours: ${water} ml split into ${n} pours of ${each} ml, ${sp} s pause after each but the last`);
+    else if (!Number.isInteger(water)) {
+      errors.push(`total_water_ml: ${water} ml; xBloom only takes whole ml (${Math.floor(water)} or ${Math.ceil(water)})`);
+    } else {
+      const vols = splitWhole(water, Array(n).fill(1));
+      inPours = vols.map((v, i) => ({ volume_ml: v, pause_seconds: i === n - 1 ? 0 : sp }));
+      assumed.push(`pours: ${water} ml split into ${n} pours (${vols.join(" / ")} ml), ${sp} s pause after each but the last`);
     }
   }
 
@@ -332,6 +342,11 @@ export function prepareRecipe(input, { ratioMismatch = "error", defaults = {} } 
       else if (vol <= 0) errors.push(`pours[${i}].volume_ml: ${vol} must be above 0`);
     }
     if (vol !== undefined && vol > 0) {
+      if (!Number.isInteger(vol)) {
+        // The app reports "セグメント累積水量と抽出比率が不一致" for these (seen on a live account):
+        // the machine works in whole ml, and the pours must add up to exactly dose x ratio.
+        errors.push(`pours[${i}].volume_ml: ${vol} ml; xBloom only takes whole ml per pour`);
+      }
       if (vol > 240) errors.push(`pours[${i}].volume_ml: ${vol} ml is above 240`);
       if (isTea && vol > 90) warnings.push(`pours[${i}].volume_ml: ${vol} ml is above the 90 ml the tea brewer takes per steep`);
     }
@@ -437,8 +452,10 @@ export function prepareRecipe(input, { ratioMismatch = "error", defaults = {} } 
     errors.push(`ratio: '${src.ratio}' must be a number N or '1:N'`);
     ratio = undefined;
   }
+  let mismatch = false;
   if (ratio !== undefined) {
     if (dose !== undefined && total !== undefined && Math.abs(dose * ratio - total) > 0.5) {
+      mismatch = true;
       (ratioMismatch === "warn" ? warnings : errors).push(
         `ratio: 1:${ratio} with ${dose} g means ${round1(dose * ratio)} ml, but the pours add up to ${total} ml`,
       );
@@ -452,6 +469,14 @@ export function prepareRecipe(input, { ratioMismatch = "error", defaults = {} } 
   if (ratio !== undefined) {
     ratio = round1(ratio);
     if (!isTea && (ratio < 5 || ratio > 25)) warnings.push(`ratio: 1:${ratio} is outside the app's 1:5-1:25`);
+    // The machine accepts a recipe only when dose x ratio, cut to whole ml, equals the sum of the pours.
+    if (!mismatch && !isTea && dose && total !== undefined && Number.isInteger(total) && Math.floor(dose * ratio + 1e-6) !== total) {
+      const ok = [-2, -1, 1, 2].map((k) => total + k).filter((t) => Math.floor(dose * round1(t / dose) + 1e-6) === t);
+      errors.push(
+        `ratio: ${dose} g x 1:${ratio} is ${round1(dose * ratio)} ml, which the machine counts as ${Math.floor(dose * ratio + 1e-6)} ml, ` +
+          `but the pours add up to ${total} ml` + (ok.length ? `; totals that work with ${dose} g: ${ok.join(", ")} ml` : ""),
+      );
+    }
   }
   recipe.ratio = ratio;
 
@@ -620,12 +645,11 @@ export function mergeEdit(current, changes) {
   const water = num(changes.total_water_ml) ?? (ratio && dose ? round1(dose * ratio) : undefined);
   const oldTotal = current.pours.reduce((a, p) => a + (p.volume_ml || 0), 0);
   if (water !== undefined && changes.pours === undefined && oldTotal > 0) {
-    let left = water;
-    merged.pours = current.pours.map((p, i, all) => {
-      const v = i === all.length - 1 ? round1(left) : round1((p.volume_ml * water) / oldTotal);
-      left -= v;
-      return { ...p, volume_ml: v };
-    });
+    // Whole ml per pour; a fractional water amount is left for validation to reject.
+    const vols = Number.isInteger(water)
+      ? splitWhole(water, current.pours.map((p) => p.volume_ml || 0))
+      : current.pours.map((p) => round1(((p.volume_ml || 0) * water) / oldTotal));
+    merged.pours = current.pours.map((p, i) => ({ ...p, volume_ml: vols[i] }));
   }
   // The stored ratio no longer holds once the dose, the water or the pours change.
   if (changes.ratio === undefined && (changes.pours !== undefined || changes.dose_g !== undefined || water !== undefined)) {

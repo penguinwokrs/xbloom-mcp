@@ -27,9 +27,12 @@ test("dose and total water are enough with defaults", () => {
 
 test("an uneven split keeps the exact total", () => {
   const { recipe } = prepareRecipe({ dose_g: 16, total_water_ml: 241 }, { defaults: mine });
-  assert.deepEqual(recipe.pours.map((p) => p.volume_ml), [48.2, 48.2, 48.2, 48.2, 48.2]);
+  assert.deepEqual(recipe.pours.map((p) => p.volume_ml), [48, 48, 48, 48, 49], "whole ml, the last takes the rest");
   const odd = prepareRecipe({ dose_g: 15, total_water_ml: 233 }, { defaults: mine }).recipe;
-  assert.equal(odd.pours.reduce((a, p) => a + p.volume_ml, 0).toFixed(1), "233.0");
+  assert.equal(odd.pours.reduce((a, p) => a + p.volume_ml, 0), 233);
+  assert.ok(odd.pours.every((p) => Number.isInteger(p.volume_ml)));
+  const frac = prepareRecipe({ dose_g: 15, total_water_ml: 232.5 }, { defaults: mine });
+  assert.ok(frac.errors.some((e) => e.includes("whole ml (232 or 233)")));
 });
 
 test("ratio works as the water too", () => {

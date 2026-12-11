@@ -197,3 +197,16 @@ test("doses must be whole grams", () => {
   assert.ok(prepareRecipe({ ...r, dose_g: 17.5 }).errors.some((e) => e.includes("whole grams (17 or 18)")));
   assert.deepEqual(prepareRecipe({ ...r, dose_g: 18 }).errors, []);
 });
+
+test("pours are whole ml and add up to dose x ratio", () => {
+  // The JBrC 2026 recipe at 18 g: 7 pours of 30.9 ml showed a mismatch error in the app.
+  const r = { name: "w", dose_g: 18, grind_size: 60, temperature_c: 90 };
+  const frac = prepareRecipe({ ...r, pours: [...Array(6).fill({ volume_ml: 30.9 }), { volume_ml: 30.6 }] });
+  assert.ok(frac.errors.some((e) => e.includes("whole ml per pour")));
+  const whole = prepareRecipe({ ...r, pours: [...Array(6).fill({ volume_ml: 31 }), { volume_ml: 30 }] });
+  assert.deepEqual(whole.errors, []);
+  assert.equal(whole.recipe.ratio, 12);
+  // 251 ml / 15 g = 16.73 -> stored as 16.7, and 15 x 16.7 = 250.5 counts as 250, not 251.
+  const off = prepareRecipe({ ...r, dose_g: 15, pours: [{ volume_ml: 251 - 240 }, { volume_ml: 240 }] });
+  assert.ok(off.errors.some((e) => e.startsWith("ratio:") && e.includes("250")), JSON.stringify(off.errors));
+});

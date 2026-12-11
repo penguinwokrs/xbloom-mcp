@@ -99,12 +99,12 @@ Only the **dose** and the **water** are required. The water can be given as `tot
 |---|---|
 | `name` | Defaults to `<dose>g <water>ml` |
 | `cup_type` | `omni` (Omni dripper), `other`, `xpod`, `tea` |
-| `dose_g` | **Required** |
+| `dose_g` | **Required**. Whole grams only |
 | `total_water_ml` / `ratio` | The water. Derived from the pours when those are given |
 | `use_grinder` | `false` for a recipe that pours without grinding, such as a rinse |
 | `grind_size`, `grind_rpm` | The xBloom grinder scale; rpm from 60 to 120 |
 | `temperature_c` | For every pour that has none: 40–95, `RT` or `BP` |
-| `pours[]` | `volume_ml` or `until_ml` (cumulative); `temperature_c`; `pattern` (`centered` / `spiral` / `circular`); `flow_rate` (3.0–3.5 ml/s); `pause_seconds` or `start_s`; `agitate_before` / `agitate_after` |
+| `pours[]` | `volume_ml` or `until_ml` (cumulative), whole ml; `temperature_c`; `pattern` (`centered` / `spiral` / `circular`); `flow_rate` (3.0–3.5 ml/s); `pause_seconds` or `start_s`; `agitate_before` / `agitate_after` |
 | `bypass` | `{ volume_ml, temperature_c }`, water added after brewing |
 | `color` | Card color, `#RRGGBB` |
 
@@ -115,6 +115,11 @@ The limits come from two sources that do not fully agree: [xbloom-py](https://gi
 - the grind scale: 1–80 or 40–120
 - the dose for each cup type
 - the longest pause: 59 or 255 s
+
+Some rules were found on a live account rather than in either source, and are always errors:
+
+- `dose_g` must be whole grams. The cloud refuses 17.5 g.
+- Each pour must be whole ml, and the pours must add up to exactly `dose_g` × ratio, cut to whole ml. The cloud saves 30.9 ml pours, but the app then reports that the pour total and the ratio do not match.
 
 ## Configuration
 
