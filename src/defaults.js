@@ -18,8 +18,9 @@ export function loadDefaults(env = process.env) {
   let text;
   try {
     text = readFileSync(path, "utf8");
-  } catch {
-    return { defaults: {}, path, loaded: false, ignored: [] };
+  } catch (e) {
+    if (e?.code === "ENOENT") return { defaults: {}, path, loaded: false, ignored: [] };
+    throw new Error(`Cannot read the defaults file ${path}: ${e?.code ?? e?.message ?? e}`);
   }
   let data;
   try {

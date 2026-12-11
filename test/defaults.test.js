@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { prepareRecipe } from "../src/recipe.js";
+import { prepareRecipe, fromCloud, mergeEdit, toCloudBody } from "../src/recipe.js";
 import { loadDefaults } from "../src/defaults.js";
 import { callTool } from "../src/tools.js";
 
@@ -55,9 +55,41 @@ test("total water that contradicts the pours is an error", () => {
   assert.ok(errors.some((e) => e.startsWith("total_water_ml")));
 });
 
-test("a bad split in the defaults is reported", () => {
-  const { errors } = prepareRecipe({ dose_g: 15, total_water_ml: 225 }, { defaults: { ...mine, split: { pours: 0 } } });
-  assert.ok(errors.some((e) => e.startsWith("defaults split")));
+test("bad defaults are reported once, by key, and never sent", () => {
+  const bad = { ...mine, pattern: "Spiral", flow_rate: 9, grind_rpm: 500, pause_seconds: 2.5, temperature_c: 100, split: { pours: 0 } };
+  const { errors, recipe } = prepareRecipe({ dose_g: 15, pours: [{ volume_ml: 100 }, { volume_ml: 125 }] }, { defaults: bad });
+  for (const k of ["flow_rate", "grind_rpm", "pause_seconds", "temperature_c", "split"]) {
+    assert.equal(errors.filter((e) => e.startsWith(`defaults ${k}:`)).length, 1, k);
+  }
+  assert.ok(!errors.some((e) => e.startsWith("pours[")), "not blamed on the pours");
+  assert.ok(!errors.some((e) => e.startsWith("defaults pattern")), "'Spiral' is accepted case-insensitively");
+  assert.ok(recipe.pours.every((p) => p.pattern === "spiral"));
+});
+
+test("water without pours and no split: only 'pours' is missing", () => {
+  const { missing, errors, warnings, assumed } = prepareRecipe({ dose_g: 15, total_water_ml: 225, grind_size: 50, temperature_c: 92 });
+  assert.deepEqual(missing, ["pours"]);
+  assert.deepEqual(errors, []);
+  assert.ok(!warnings.some((w) => w.startsWith("ratio")));
+  assert.ok(!assumed.some((a) => a.startsWith("name")));
+});
+
+test("editing the water scales the stored pours and keeps their settings", () => {
+  const current = fromCloud({
+    tableId: 1, theName: "R", cupType: 2, dose: 15, grandWater: 15, grinderSize: 50, rpm: 60, isSetGrinderSize: 1,
+    pourList: [
+      { theName: "Bloom", volume: 45, temperature: 92, flowRate: 3, pattern: 1, pausing: 30, isEnableVibrationBefore: 2, isEnableVibrationAfter: 1 },
+      { theName: "Pour 2", volume: 180, temperature: 88, flowRate: 3, pattern: 3, pausing: 0, isEnableVibrationBefore: 2, isEnableVibrationAfter: 2 },
+    ],
+  });
+  const more = prepareRecipe(mergeEdit(current, { total_water_ml: 300 }));
+  assert.deepEqual(more.errors, []);
+  assert.deepEqual(more.recipe.pours.map((p) => [p.volume_ml, p.temperature_c, p.pattern]), [[60, 92, "centered"], [240, 88, "circular"]]);
+  assert.equal(more.recipe.ratio, 20);
+  const byRatio = prepareRecipe(mergeEdit(current, { ratio: 16 }));
+  assert.deepEqual(byRatio.errors, []);
+  assert.equal(byRatio.recipe.total_water_ml, 240);
+  assert.equal(toCloudBody(byRatio.recipe).grandWater, 16);
 });
 
 test("defaults file: missing, valid, unknown keys, broken", () => {
@@ -70,6 +102,7 @@ test("defaults file: missing, valid, unknown keys, broken", () => {
   assert.deepEqual(l.ignored, ["token"]);
   writeFileSync(file, "{oops");
   assert.throws(() => loadDefaults({ XBLOOM_DEFAULTS_FILE: file }), /not valid JSON/);
+  assert.throws(() => loadDefaults({ XBLOOM_DEFAULTS_FILE: dir }), /Cannot read the defaults file/);
 });
 
 test("the spec tool shows the active defaults and what is still required", async () => {
@@ -78,6 +111,9 @@ test("the spec tool shows the active defaults and what is still required", async
   writeFileSync(file, JSON.stringify(mine));
   const spec = await callTool(null, "xbloom_recipe_spec", {}, { env: { XBLOOM_DEFAULTS_FILE: file } });
   assert.equal(spec.active_defaults.grind_size, 50);
+  assert.equal(spec.defaults_file.path, file);
+  assert.equal(spec.defaults_file.loaded, true);
+  assert.deepEqual(spec.defaults_errors, []);
   assert.equal(spec.required.length, 2);
   const bare = await callTool(null, "xbloom_recipe_spec", {}, { env: { XBLOOM_DEFAULTS_FILE: join(dir, "none.json") } });
   assert.equal(bare.required.length, 5);

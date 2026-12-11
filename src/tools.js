@@ -1,6 +1,6 @@
 // MCP tools, the server instructions and the new_recipe prompt.
 
-import { prepareRecipe, summarize, toCloudBody, fromCloud, mergeEdit, requiredFor, SPEC, DEFAULTS } from "./recipe.js";
+import { prepareRecipe, summarize, toCloudBody, fromCloud, mergeEdit, requiredFor, checkDefaults, SPEC, DEFAULTS } from "./recipe.js";
 import { shareIdFrom } from "./xbloom.js";
 import { loadDefaults } from "./defaults.js";
 
@@ -205,11 +205,13 @@ export async function callTool(client, name, args = {}, { env = process.env } = 
     case "xbloom_recipe_spec": {
       const loaded = loadDefaults(env);
       const { coffee_color, tea_color, ...builtin } = DEFAULTS;
+      const { clean, errors } = checkDefaults(loaded.defaults);
       return {
-        required: requiredFor(loaded.defaults),
-        active_defaults: { ...builtin, ...loaded.defaults },
-        defaults_file: { path: loaded.path, loaded: loaded.loaded, ignored_keys: loaded.ignored },
         ...SPEC,
+        defaults_errors: errors,
+        required: requiredFor(clean),
+        active_defaults: { ...builtin, ...clean },
+        defaults_file: { path: loaded.path, loaded: loaded.loaded, ignored_keys: loaded.ignored },
       };
     }
 
@@ -251,7 +253,8 @@ export async function callTool(client, name, args = {}, { env = process.env } = 
       const changes = { ...args };
       delete changes.recipe_id;
       if (!Object.keys(changes).length) throw new Error("No changes were given");
-      const touchesWater = changes.ratio !== undefined || changes.pours !== undefined || changes.dose_g !== undefined;
+      const touchesWater =
+        changes.ratio !== undefined || changes.pours !== undefined || changes.dose_g !== undefined || changes.total_water_ml !== undefined;
       const prep = prepareRecipe(mergeEdit(current, changes), {
         ratioMismatch: touchesWater ? "error" : "warn",
         defaults: userDefaults(),
@@ -266,7 +269,7 @@ export async function callTool(client, name, args = {}, { env = process.env } = 
       if (changes.cup_type === undefined && changes.use_grinder === undefined) keep.push("isSetGrinderSize");
       for (const k of keep) if (raw[k] !== undefined && raw[k] !== null) body[k] = raw[k];
       await client.updateRecipe(raw.tableId, body);
-      return { updated: true, recipe_id: raw.tableId, warnings: rep.warnings, summary: rep.summary };
+      return { updated: true, recipe_id: raw.tableId, warnings: rep.warnings, assumed: rep.assumed, summary: rep.summary };
     }
 
     case "xbloom_delete_recipe": {
