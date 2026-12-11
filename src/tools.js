@@ -1,16 +1,17 @@
 // MCP tools, the server instructions and the new_recipe prompt.
 
-import { prepareRecipe, summarize, toCloudBody, fromCloud, mergeEdit, SPEC } from "./recipe.js";
+import { prepareRecipe, summarize, toCloudBody, fromCloud, mergeEdit, requiredFor, SPEC, DEFAULTS } from "./recipe.js";
 import { shareIdFrom } from "./xbloom.js";
+import { loadDefaults } from "./defaults.js";
 
 export const INSTRUCTIONS = `xBloom Studio recipe manager for the user's own xBloom cloud account.
 
 Creating a recipe from a pasted recipe, a share link or a description (for example "the recipe that won a competition"):
 1. Gather the source. For a named public recipe, search the web for the original and keep its URL; never present invented numbers as the original. For a share-h5.xbloom.com link, call xbloom_fetch_shared_recipe.
-2. Map it onto the recipe fields (xbloom_recipe_spec lists them). Recipes written as cumulative weights use pours[].until_ml; recipes written as start times use pours[].start_s.
-3. Call xbloom_validate_recipe. It returns missing, errors, warnings and assumed.
-4. Ask the user about everything in missing and errors in one round of questions, offering concrete choices. Never guess grind_size: a recipe written for another grinder (clicks, microns) has to be translated by the user to the xBloom number.
-5. Show the summary together with the assumed defaults and warnings, then call xbloom_create_recipe once the user agrees.
+2. Map it onto the recipe fields (xbloom_recipe_spec lists them and the user's active defaults). Recipes written as cumulative weights use pours[].until_ml; recipes written as start times use pours[].start_s. Only dose and water are always required; leave out what the source does not say and the user's defaults fill it in.
+3. Call xbloom_validate_recipe. It returns missing, errors, warnings and assumed (values taken from defaults).
+4. Ask the user about everything in missing and errors in one round of questions, offering concrete choices. If the source gives a grind setting for another grinder (clicks, microns), ask for the xBloom number instead of converting it or silently using the default.
+5. Show the summary together with assumed and warnings, then call xbloom_create_recipe once the user agrees.
 
 Editing: call xbloom_get_recipe first and pass only the fields that change; a new pours list replaces the old one whole.
 Deleting: call xbloom_delete_recipe without confirm to show what would go, ask the user, then call it again with confirm: true.
@@ -36,15 +37,22 @@ const pourSchema = {
 };
 
 const recipeProps = {
-  name: { type: "string", description: "Recipe name as shown in the xBloom app" },
+  name: { type: "string", description: "Recipe name as shown in the xBloom app. Default '<dose>g <water>ml'" },
   cup_type: { type: "string", enum: ["omni", "other", "xpod", "tea"], description: "Default omni (Omni dripper)" },
-  dose_g: { type: "number", description: "Coffee or tea dose in grams" },
+  dose_g: { type: "number", description: "Coffee or tea dose in grams. Required" },
+  total_water_ml: {
+    type: "number",
+    description: "Total water in ml. With no pours, it is split by the user's default split; with pours, it must match them.",
+  },
   ratio: {
     type: ["number", "string"],
     description: "Water ratio N of 1:N. Leave out to derive it from the pours; if given, it must match the pours.",
   },
   use_grinder: { type: "boolean", description: "false for a recipe that pours without grinding (e.g. a rinse). Default true" },
-  grind_size: { type: "number", description: "xBloom grinder setting (coffee only). Ask the user; never convert from another grinder." },
+  grind_size: {
+    type: "number",
+    description: "xBloom grinder setting (coffee only). Falls back to the user's default; never convert another grinder's clicks or microns.",
+  },
   grind_rpm: { type: "number", description: "Grinder speed 60-120 in steps of 10. Default 90" },
   temperature_c: { type: ["number", "string"], description: "Temperature for every pour that has none of its own" },
   pours: { type: "array", items: pourSchema, description: "Pour steps in order (tea: steeps)" },
@@ -74,7 +82,7 @@ export const TOOLS = [
     name: "xbloom_create_recipe",
     description:
       "Save a new recipe to the user's xBloom account; it appears in the xBloom app. Refused while anything is missing or invalid, so validate first.",
-    inputSchema: { type: "object", properties: recipeProps, required: ["name", "dose_g", "pours"] },
+    inputSchema: { type: "object", properties: recipeProps, required: ["dose_g"] },
   },
   {
     name: "xbloom_list_recipes",
@@ -191,16 +199,25 @@ function listItem(raw) {
 }
 
 /** Run a tool. Returns a plain object; throws for failures. */
-export async function callTool(client, name, args = {}) {
+export async function callTool(client, name, args = {}, { env = process.env } = {}) {
+  const userDefaults = () => loadDefaults(env).defaults;
   switch (name) {
-    case "xbloom_recipe_spec":
-      return SPEC;
+    case "xbloom_recipe_spec": {
+      const loaded = loadDefaults(env);
+      const { coffee_color, tea_color, ...builtin } = DEFAULTS;
+      return {
+        required: requiredFor(loaded.defaults),
+        active_defaults: { ...builtin, ...loaded.defaults },
+        defaults_file: { path: loaded.path, loaded: loaded.loaded, ignored_keys: loaded.ignored },
+        ...SPEC,
+      };
+    }
 
     case "xbloom_validate_recipe":
-      return report(prepareRecipe(args));
+      return report(prepareRecipe(args, { defaults: userDefaults() }));
 
     case "xbloom_create_recipe": {
-      const prep = prepareRecipe(args);
+      const prep = prepareRecipe(args, { defaults: userDefaults() });
       const rep = report(prep);
       if (!rep.ok) return { created: false, reason: "The recipe is incomplete or invalid; nothing was saved.", ...rep };
       const id = await client.createRecipe(toCloudBody(prep.recipe));
@@ -235,7 +252,10 @@ export async function callTool(client, name, args = {}) {
       delete changes.recipe_id;
       if (!Object.keys(changes).length) throw new Error("No changes were given");
       const touchesWater = changes.ratio !== undefined || changes.pours !== undefined || changes.dose_g !== undefined;
-      const prep = prepareRecipe(mergeEdit(current, changes), { ratioMismatch: touchesWater ? "error" : "warn" });
+      const prep = prepareRecipe(mergeEdit(current, changes), {
+        ratioMismatch: touchesWater ? "error" : "warn",
+        defaults: userDefaults(),
+      });
       const rep = report(prep);
       if (!rep.ok) return { updated: false, reason: "The edited recipe is incomplete or invalid; nothing was saved.", ...rep };
       const body = toCloudBody(prep.recipe);

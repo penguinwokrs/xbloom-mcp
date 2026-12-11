@@ -6,6 +6,9 @@ import { join } from "node:path";
 import { XBloomClient, TokenStore, rsaEncrypt, shareIdFrom } from "../src/xbloom.js";
 import { callTool } from "../src/tools.js";
 
+// Keep the user's real defaults file out of these tests.
+process.env.XBLOOM_DEFAULTS_FILE = "/nonexistent/xbloom-mcp-defaults.json";
+
 function tmpStore() {
   return new TokenStore(join(mkdtempSync(join(tmpdir(), "xbloom-mcp-")), "sub", "token.json"));
 }

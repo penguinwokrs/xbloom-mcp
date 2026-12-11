@@ -35,7 +35,8 @@ test("cumulative weights and start times become volumes and pauses", () => {
 test("missing values are reported, not invented", () => {
   const { missing } = prepareRecipe({ name: "x", dose_g: 15, pours: [{ volume_ml: 50 }, { volume_ml: 175 }] });
   assert.deepEqual(missing, ["grind_size", "pours[0].temperature_c", "pours[1].temperature_c"]);
-  assert.deepEqual(prepareRecipe({}).missing, ["name", "dose_g", "grind_size", "pours"]);
+  assert.deepEqual(prepareRecipe({}).missing, ["dose_g", "grind_size", "total_water_ml (or ratio, or pours)"]);
+  assert.deepEqual(prepareRecipe({ dose_g: 15, total_water_ml: 225, grind_size: 50, temperature_c: 92 }).missing, ["pours"]);
 });
 
 test("temperatures: 40-95, RT and BP only", () => {

@@ -33,23 +33,26 @@ export const DEFAULTS = {
 const ROOM_TEMP = 20; // shown as "RT" in the app
 const BOILING = 98; // shown as "BP" in the app
 
+/** Fields that have to be given, given the active defaults. */
+export function requiredFor(defaults = {}) {
+  const d = { ...DEFAULTS, ...defaults };
+  const req = ["dose_g", "water: total_water_ml, ratio, or pours[].volume_ml / pours[].until_ml"];
+  if (d.grind_size === undefined) req.push("grind_size (coffee only: the number on the xBloom grinder scale, never another grinder's clicks)");
+  if (d.temperature_c === undefined) req.push("pours[].temperature_c, or a top-level temperature_c for every pour");
+  if (!d.split) req.push("pours (no default split is configured)");
+  return req;
+}
+
 export const SPEC = {
-  required: [
-    "name",
-    "dose_g",
-    "grind_size (coffee only: the number on the xBloom grinder scale, never another grinder's clicks)",
-    "pours[].volume_ml, or pours[].until_ml (cumulative target weight)",
-    "pours[].temperature_c, or a top-level temperature_c for every pour",
-  ],
-  defaults: {
-    cup_type: "omni",
+  defaults_file:
+    "Defaults for cup_type, grind_size, grind_rpm, temperature_c, pattern, flow_rate, pause_seconds and " +
+    "split ({ pours, pause_seconds }: how total_water_ml is divided when no pours are given) come from " +
+    "~/.config/xbloom-mcp/defaults.json; active_defaults shows the values in use.",
+  other_defaults: {
+    name: "'<dose>g <water>ml' when not given",
     use_grinder: "true (false: pour without grinding, e.g. a rinse; grind_size is then not needed)",
-    grind_rpm: 90,
-    "pours[].pattern": "spiral",
-    "pours[].flow_rate": 3.0,
-    "pours[].pause_seconds": 0,
     "pours[].agitate_before / agitate_after": false,
-    ratio: "derived from the sum of pours / dose_g",
+    ratio: "derived from the water and dose_g",
   },
   limits: {
     cup_type: "omni (Omni dripper), other, xpod, tea",
@@ -120,17 +123,17 @@ function parseBool(v) {
  * (used when an edit leaves the dose, ratio and pours alone).
  * `recipe` is complete only when errors and missing are both empty.
  */
-export function prepareRecipe(input, { ratioMismatch = "error" } = {}) {
+export function prepareRecipe(input, { ratioMismatch = "error", defaults = {} } = {}) {
   const errors = [];
   const warnings = [];
   const missing = [];
   const assumed = [];
   const src = input && typeof input === "object" ? input : {};
   const recipe = {};
+  const d = { ...DEFAULTS, ...defaults };
 
-  // name
+  // name (filled in at the end when not given)
   const name = typeof src.name === "string" ? src.name.trim() : "";
-  if (!name) missing.push("name");
   recipe.name = name;
 
   // cup type
@@ -139,8 +142,8 @@ export function prepareRecipe(input, { ratioMismatch = "error" } = {}) {
     errors.push(`cup_type: '${src.cup_type}' is not one of omni, other, xpod, tea`);
   }
   if (!cup) {
-    cup = DEFAULTS.cup_type;
-    if (src.cup_type === undefined || src.cup_type === null || src.cup_type === "") assumed.push("cup_type: omni (Omni dripper)");
+    cup = parseCup(d.cup_type) ?? "omni";
+    if (src.cup_type === undefined || src.cup_type === null || src.cup_type === "") assumed.push(`cup_type: ${cup}`);
   }
   recipe.cup_type = cup;
   const isTea = cup === "tea";
@@ -162,9 +165,14 @@ export function prepareRecipe(input, { ratioMismatch = "error" } = {}) {
     recipe.grind_size = null;
     recipe.grind_rpm = null;
   } else {
-    const grind = num(src.grind_size);
+    let grind = num(src.grind_size);
+    if (grind === undefined && useGrinder) {
+      grind = num(d.grind_size);
+      if (grind === undefined) missing.push("grind_size");
+      else assumed.push(`grind_size: ${grind}`);
+    }
     if (grind === undefined) {
-      if (useGrinder) missing.push("grind_size");
+      // no grinding, no grind size
     }
     else if (grind < 1 || grind > 120) errors.push(`grind_size: ${grind} is outside 1-120`);
     else {
@@ -177,7 +185,7 @@ export function prepareRecipe(input, { ratioMismatch = "error" } = {}) {
 
     let rpm = num(src.grind_rpm);
     if (rpm === undefined) {
-      rpm = DEFAULTS.grind_rpm;
+      rpm = num(d.grind_rpm) ?? DEFAULTS.grind_rpm;
       if (useGrinder) assumed.push(`grind_rpm: ${rpm}`);
     } else if (rpm < 60 || rpm > 120) errors.push(`grind_rpm: ${rpm} is outside 60-120`);
     else if (rpm % 10 !== 0) warnings.push(`grind_rpm: ${rpm} is not a multiple of 10, which the app uses`);
@@ -189,8 +197,31 @@ export function prepareRecipe(input, { ratioMismatch = "error" } = {}) {
   if (src.temperature_c !== undefined && (topTemp === undefined || !tempValid(topTemp))) {
     errors.push(`temperature_c: '${src.temperature_c}' must be 40-95, RT or BP`);
   }
-  const inPours = Array.isArray(src.pours) ? src.pours.filter((p) => p && typeof p === "object") : [];
-  if (!inPours.length) missing.push("pours");
+  let inPours = Array.isArray(src.pours) ? src.pours.filter((p) => p && typeof p === "object") : [];
+  const givenWater = src.total_water_ml !== undefined ? num(src.total_water_ml) : undefined;
+  if (src.total_water_ml !== undefined && (givenWater === undefined || givenWater <= 0)) {
+    errors.push(`total_water_ml: '${src.total_water_ml}' must be a number above 0`);
+  }
+  if (!inPours.length) {
+    // No pours: split the water by the default split, if there is one.
+    const r = src.ratio !== undefined ? parseRatio(src.ratio) : undefined;
+    const water = givenWater ?? (dose !== undefined && r ? round1(dose * r) : undefined);
+    const split = d.split;
+    const n = split ? num(split.pours) : undefined;
+    const sp = split ? num(split.pause_seconds ?? 0) : undefined;
+    if (water === undefined) missing.push("total_water_ml (or ratio, or pours)");
+    else if (!split) missing.push("pours");
+    else if (!Number.isInteger(n) || n < 1 || n > 9 || !Number.isInteger(sp) || sp < 0) {
+      errors.push("defaults split: pours must be a whole number 1-9 and pause_seconds a whole number from 0");
+    } else {
+      const each = Math.floor((water / n) * 10) / 10;
+      inPours = Array.from({ length: n }, (_, i) => ({
+        volume_ml: i === n - 1 ? round1(water - each * (n - 1)) : each,
+        pause_seconds: i === n - 1 ? 0 : sp,
+      }));
+      assumed.push(`pours: ${water} ml split into ${n} pours of ${each} ml, ${sp} s pause after each but the last`);
+    }
+  }
 
   const hasVol = inPours.some((p) => p.volume_ml !== undefined);
   const hasUntil = inPours.some((p) => p.until_ml !== undefined);
@@ -202,7 +233,7 @@ export function prepareRecipe(input, { ratioMismatch = "error" } = {}) {
     errors.push("pours: when start_s is used, every pour needs a numeric start_s");
   }
 
-  const defaulted = { pattern: [], flow_rate: [], pause_seconds: [] };
+  const defaulted = { pattern: [], flow_rate: [], pause_seconds: [], temperature_c: [] };
   let prevUntil = 0;
   const pours = inPours.map((p, i) => {
     const n = i + 1;
@@ -233,17 +264,21 @@ export function prepareRecipe(input, { ratioMismatch = "error" } = {}) {
     out.volume_ml = vol;
 
     // temperature
-    const rawT = p.temperature_c !== undefined ? p.temperature_c : src.temperature_c;
+    let rawT = p.temperature_c !== undefined ? p.temperature_c : src.temperature_c;
+    if (rawT === undefined && d.temperature_c !== undefined) {
+      rawT = d.temperature_c;
+      defaulted.temperature_c.push(n);
+    }
     const t = parseTemp(rawT);
     if (rawT === undefined) missing.push(`pours[${i}].temperature_c`);
     else if (t === undefined || !tempValid(t)) {
-      if (p.temperature_c !== undefined) errors.push(`pours[${i}].temperature_c: '${rawT}' must be 40-95, RT or BP`);
+      if (p.temperature_c !== undefined || src.temperature_c === undefined) errors.push(`pours[${i}].temperature_c: '${rawT}' must be 40-95, RT or BP`);
     }
     out.temperature_c = t;
 
     // pattern
     if (p.pattern === undefined) {
-      out.pattern = isTea ? "circular" : DEFAULTS.pattern;
+      out.pattern = isTea ? "circular" : String(d.pattern);
       if (!isTea) defaulted.pattern.push(n);
     } else {
       const pat = String(p.pattern).trim().toLowerCase();
@@ -254,7 +289,7 @@ export function prepareRecipe(input, { ratioMismatch = "error" } = {}) {
     // flow
     let flow = num(p.flow_rate);
     if (p.flow_rate === undefined) {
-      flow = DEFAULTS.flow_rate;
+      flow = num(d.flow_rate) ?? DEFAULTS.flow_rate;
       defaulted.flow_rate.push(n);
     } else if (flow === undefined || flow < 3.0 || flow > 3.5) {
       errors.push(`pours[${i}].flow_rate: '${p.flow_rate}' is outside 3.0-3.5`);
@@ -265,7 +300,7 @@ export function prepareRecipe(input, { ratioMismatch = "error" } = {}) {
     if (!hasStart) {
       const pause = num(p.pause_seconds);
       if (p.pause_seconds === undefined) {
-        out.pause_seconds = DEFAULTS.pause_seconds;
+        out.pause_seconds = num(d.pause_seconds) ?? DEFAULTS.pause_seconds;
         defaulted.pause_seconds.push(n);
       } else if (pause === undefined || !Number.isInteger(pause)) {
         errors.push(`pours[${i}].pause_seconds: '${p.pause_seconds}' must be a whole number of seconds`);
@@ -309,15 +344,20 @@ export function prepareRecipe(input, { ratioMismatch = "error" } = {}) {
 
   if (pours.length > 9) warnings.push(`pours: ${pours.length} pours; the app allows up to 9`);
   if (isTea && pours.length > 3) warnings.push(`pours: ${pours.length} steeps; the tea brewer takes up to 3`);
-  if (defaulted.pattern.length) assumed.push(`pattern: spiral for pour ${defaulted.pattern.join(", ")}`);
-  if (defaulted.flow_rate.length) assumed.push(`flow_rate: 3.0 for pour ${defaulted.flow_rate.join(", ")}`);
-  if (defaulted.pause_seconds.length) assumed.push(`pause_seconds: 0 for pour ${defaulted.pause_seconds.join(", ")}`);
+  const which = (list) => (list.length === pours.length ? "every pour" : `pour ${list.join(", ")}`);
+  if (defaulted.temperature_c.length) assumed.push(`temperature_c: ${d.temperature_c} for ${which(defaulted.temperature_c)}`);
+  if (defaulted.pattern.length) assumed.push(`pattern: ${d.pattern} for ${which(defaulted.pattern)}`);
+  if (defaulted.flow_rate.length) assumed.push(`flow_rate: ${d.flow_rate} for ${which(defaulted.flow_rate)}`);
+  if (defaulted.pause_seconds.length) assumed.push(`pause_seconds: ${d.pause_seconds} for ${which(defaulted.pause_seconds)}`);
   recipe.pours = pours;
 
   // ratio and total water
   const vols = pours.map((p) => p.volume_ml);
   const total = vols.every((v) => typeof v === "number") ? round1(vols.reduce((a, b) => a + b, 0)) : undefined;
   recipe.total_water_ml = total;
+  if (givenWater !== undefined && total !== undefined && Math.abs(givenWater - total) > 0.5) {
+    errors.push(`total_water_ml: ${givenWater} ml, but the pours add up to ${total} ml`);
+  }
   let ratio = src.ratio !== undefined ? parseRatio(src.ratio) : undefined;
   if (src.ratio !== undefined && (ratio === undefined || ratio <= 0)) {
     errors.push(`ratio: '${src.ratio}' must be a number N or '1:N'`);
@@ -358,6 +398,13 @@ export function prepareRecipe(input, { ratioMismatch = "error" } = {}) {
     if (typeof src.color !== "string" || !/^#[0-9a-fA-F]{6}$/.test(src.color)) errors.push(`color: '${src.color}' must be #RRGGBB`);
     recipe.color = src.color;
   } else recipe.color = isTea ? DEFAULTS.tea_color : DEFAULTS.coffee_color;
+
+  if (!recipe.name) {
+    if (dose !== undefined && total !== undefined) {
+      recipe.name = `${dose}g ${total}ml`;
+      assumed.push(`name: ${recipe.name}`);
+    } else if (!missing.length) missing.push("name");
+  }
 
   return { recipe, errors, warnings, missing, assumed };
 }

@@ -6,7 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 test("speaks MCP over stdio without credentials", async () => {
-  const env = { PATH: process.env.PATH, XDG_DATA_HOME: mkdtempSync(join(tmpdir(), "xbloom-mcp-")) };
+  const env = {
+    PATH: process.env.PATH,
+    XDG_DATA_HOME: mkdtempSync(join(tmpdir(), "xbloom-mcp-")),
+    XBLOOM_DEFAULTS_FILE: "/nonexistent/xbloom-mcp-defaults.json",
+  };
   const child = spawn(process.execPath, [new URL("../src/server.js", import.meta.url).pathname], { env });
   let out = "";
   child.stdout.on("data", (d) => (out += d));
