@@ -87,14 +87,14 @@ function num(v) {
   return undefined;
 }
 
-/** Splits a whole number of ml into whole-ml parts proportional to weights (largest remainder). */
+/**
+ * Splits a whole number of ml into whole-ml parts proportional to weights.
+ * Every part is rounded down and the last pour takes all of the remainder, as the xBloom app does.
+ */
 function splitWhole(total, weights) {
   const sum = weights.reduce((a, b) => a + b, 0);
-  const ideal = weights.map((w) => (w * total) / sum);
-  const out = ideal.map((x) => Math.floor(x + 1e-9));
-  let left = total - out.reduce((a, b) => a + b, 0);
-  const order = ideal.map((x, i) => [x - out[i], i]).sort((a, b) => b[0] - a[0] || b[1] - a[1]);
-  for (let k = 0; left > 0; k = (k + 1) % order.length, left--) out[order[k][1]]++;
+  const out = weights.map((w) => Math.floor((w * total) / sum + 1e-9));
+  out[out.length - 1] += total - out.reduce((a, b) => a + b, 0);
   return out;
 }
 

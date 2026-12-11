@@ -29,7 +29,7 @@ test("an uneven split keeps the exact total", () => {
   const { recipe } = prepareRecipe({ dose_g: 16, total_water_ml: 241 }, { defaults: mine });
   assert.deepEqual(recipe.pours.map((p) => p.volume_ml), [48, 48, 48, 48, 49], "whole ml, the last takes the rest");
   const odd = prepareRecipe({ dose_g: 15, total_water_ml: 233 }, { defaults: mine }).recipe;
-  assert.equal(odd.pours.reduce((a, p) => a + p.volume_ml, 0), 233);
+  assert.deepEqual(odd.pours.map((p) => p.volume_ml), [46, 46, 46, 46, 49], "the last pour takes the whole remainder");
   assert.ok(odd.pours.every((p) => Number.isInteger(p.volume_ml)));
   const frac = prepareRecipe({ dose_g: 15, total_water_ml: 232.5 }, { defaults: mine });
   assert.ok(frac.errors.some((e) => e.includes("whole ml (232 or 233)")));
@@ -93,6 +93,8 @@ test("editing the water scales the stored pours and keeps their settings", () =>
   assert.deepEqual(byRatio.errors, []);
   assert.equal(byRatio.recipe.total_water_ml, 240);
   assert.equal(toCloudBody(byRatio.recipe).grandWater, 16);
+  // 45:180 scaled to 250 ml is 50:200; to 251 ml it is 50.2:200.8, so 50 and the rest (201) to the last pour.
+  assert.deepEqual(prepareRecipe(mergeEdit(current, { total_water_ml: 251 })).recipe.pours.map((p) => p.volume_ml), [50, 201]);
 });
 
 test("defaults file: missing, valid, unknown keys, broken", () => {

@@ -120,6 +120,7 @@ Some rules were found on a live account rather than in either source, and are al
 
 - `dose_g` must be whole grams. The cloud refuses 17.5 g.
 - Each pour must be whole ml, and the pours must add up to exactly `dose_g` × ratio, cut to whole ml. The cloud saves 30.9 ml pours, but the app then reports that the pour total and the ratio do not match.
+- When the server splits the water itself (from `total_water_ml` or `ratio`, or when an edit changes the water), every pour is rounded down and the last pour takes the whole remainder, as the app does.
 
 ## Configuration
 
